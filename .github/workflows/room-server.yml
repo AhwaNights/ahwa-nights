@@ -1,0 +1,40 @@
+name: Room server
+# Installs server/cloudflare on Cloudflare. Needs one repository secret, CLOUDFLARE_API_TOKEN,
+# made from Cloudflare's "Edit Cloudflare Workers" template.
+on:
+  push:
+    branches: [main]
+    paths: ['server/cloudflare/**', '.github/workflows/room-server.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: room-server
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    defaults:
+      run:
+        working-directory: server/cloudflare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Is the Cloudflare key there?
+        id: key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "there=yes" >> "$GITHUB_OUTPUT"
+          else echo "::notice::KEY MISSING. Add the secret CLOUDFLARE_API_TOKEN, then run this again."; fi
+      - name: Get the installer
+        if: steps.key.outputs.there == 'yes'
+        run: npm install --no-audit --no-fund --ignore-scripts=false
+      - name: Install the server
+        if: steps.key.outputs.there == 'yes'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node install.mjs
