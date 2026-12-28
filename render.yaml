@@ -8,4 +8,5 @@ services:
     startCommand: node server.js
     healthCheckPath: /health
     plan: starter
+    region: frankfurt # between players in the Middle East, Europe and America; it cannot be changed later
     numInstances: 1 # rooms live in memory, so there must be exactly one copy
