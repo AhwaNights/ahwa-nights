@@ -1,0 +1,11 @@
+# Lets the hosting service Render run the room server from this repository.
+services:
+  - type: web
+    name: ahwa-rooms
+    runtime: node
+    rootDir: server
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /health
+    plan: starter
+    numInstances: 1 # rooms live in memory, so there must be exactly one copy

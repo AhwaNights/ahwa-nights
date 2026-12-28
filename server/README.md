@@ -1,0 +1,15 @@
+# Room server
+
+Gives each host a five-letter code and passes messages between them and their guests. It keeps nothing: no accounts,
+no logs of who played, nothing on disk. Restarting it ends the matches in progress.
+
+- **Try it:** `npm ci`, then `npm start`. `npm test` checks the rules and the protection against misuse.
+- **Host it:** anywhere that runs Node 18+ or a Docker container and allows WebSockets. Run exactly **one** copy.
+  Always use a secure `wss://` address, because voice and game messages pass through it.
+- **Connect the game:** put the address in `project.godot` (`room_server="wss://..."`) before building, or in a file
+  called `room_server.txt` next to the game. Without an address, the game hides room codes.
+- **Settings** (environment variables): `PORT`, `MAX_ROOMS` (500), `MAX_WRONG_CODES` (12 a minute), `MAX_PER_ADDRESS` (24),
+  `ADDRESS_HEADER` (the header in which your hosting service passes the player's address; without it, limits per player
+  address are relaxed, because everyone appears to come from the service's proxy).
+- **Traffic:** about 8 KB/s for each voice heard by each player. A 12-player table with one person talking uses about
+  90 KB/s.
