@@ -1,9 +1,9 @@
 'use strict';
 // node test.js : starts a server and checks the rules, including misuse.
-// node test.js wss://... : checks a running Cloudflare server instead.
+// node test.js wss://... : checks a running Cloudflare server instead (SLOW=300 allows for the distance).
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
-const PORT = 18231; const LIVE = process.argv[2]; const URL = LIVE || `ws://127.0.0.1:${PORT}`; const SLOW = LIVE && LIVE.startsWith('wss') ? 300 : 0; let fails = 0;
+const PORT = 18231; const LIVE = process.argv[2]; const URL = LIVE || `ws://127.0.0.1:${PORT}`; const SLOW = Number(process.env.SLOW || 0); let fails = 0;
 const ok = (c, what) => { console.log(c ? 'ok  ' : 'FAIL', what); if (!c) fails++; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms + SLOW));
 async function open(first) {

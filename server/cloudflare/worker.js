@@ -30,14 +30,20 @@ function socket(setUp) {
   return new Response(null, { status: 101, webSocket: theirs });
 }
 
+// One home can hold a whole block of the newer, longer addresses, so those are counted by their first half.
+function addressOf(request) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local';
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === '/health') return new Response('ok\n');
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('Ahwa Nights room server\n', { status: 404 });
-    const key = request.headers.get('CF-Connecting-IP') || 'local';
+    const gate = env.GATES.get(env.GATES.idFromName(addressOf(request)));
     if (path === '/new') {
-      if (!(await env.HOSTS.limit({ key })).success) return socket((ws) => refuse(ws, 'slow_down'));
+      if (!(await gate.allows('host', 10))) return socket((ws) => refuse(ws, 'slow_down'));
       for (let i = 0; i < 5; i++) {
         const code = newCode();
         const answer = await env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(new Request(`https://room/new/${code}`, request));
@@ -45,12 +51,26 @@ export default {
       }
       return socket((ws) => refuse(ws, 'busy'));
     }
-    if (!(await env.JOINS.limit({ key })).success) return socket((ws) => refuse(ws, 'slow_down'));
+    if (!(await gate.allows('join', 30))) return socket((ws) => refuse(ws, 'slow_down'));
     const code = decodeURIComponent(path.slice('/room/'.length)).trim().toUpperCase();
     if (!path.startsWith('/room/') || !/^[A-Z]{5}$/.test(code)) return socket((ws) => refuse(ws, 'no_room'));
     return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(new Request(`https://room/join/${code}`, request));
   },
 };
+
+// Counts how often one player address knocked in the last minute, so nobody can guess codes or open
+// rooms without end. It only lives in memory, and forgets the address when things are quiet.
+export class Gate extends DurableObject {
+  knocks = { host: [], join: [] };
+
+  allows(what, limit) {
+    const now = Date.now();
+    const recent = this.knocks[what] = this.knocks[what].filter((t) => now - t < 60000);
+    if (recent.length >= limit) return false;
+    recent.push(now);
+    return true;
+  }
+}
 
 export class Room extends DurableObject {
   host = null; // {ws, id, budget, since, heard}

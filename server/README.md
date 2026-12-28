@@ -5,7 +5,7 @@ no logs of who played, nothing on disk. Restarting it ends the matches in progre
 
 - **Try it:** `npm ci`, then `npm start`. `npm test` checks the rules and the protection against misuse.
 - **Cloudflare (the one we use):** `cloudflare/worker.js` does the same job on Cloudflare's free plan, one small object
-  per room. Deploy with `npx wrangler deploy` in that folder; try it locally with `npx wrangler dev`, then
+  per room. It runs at `wss://ahwa-rooms.ahwanights.workers.dev`. Deploy with `npx wrangler deploy` in that folder; try it locally with `npx wrangler dev`, then
   `node test.js ws://localhost:8787`. The free plan's daily limits are enough for testing with friends.
 - **Or host it yourself:** anywhere that runs Node 18+ or a Docker container and allows WebSockets. Run exactly **one** copy.
   Always use a secure `wss://` address, because voice and game messages pass through it.
