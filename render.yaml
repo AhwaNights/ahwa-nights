@@ -7,6 +7,6 @@ services:
     buildCommand: npm ci --omit=dev
     startCommand: node server.js
     healthCheckPath: /health
-    plan: free # sleeps after 15 quiet minutes; use "starter" (paid, always on) before launch
+    plan: free
     region: frankfurt # between players in the Middle East, Europe and America; it cannot be changed later
     # Rooms live in memory, so never run more than one instance.
