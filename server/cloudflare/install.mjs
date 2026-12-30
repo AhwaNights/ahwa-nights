@@ -32,6 +32,13 @@ if (!name) stop('NO ADDRESS. Open Workers & Pages on Cloudflare once and choose 
 const done = spawnSync('npx', ['wrangler', 'deploy'], { stdio: 'inherit', env: { ...process.env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } });
 if (done.status !== 0) stop('INSTALL FAILED. The reason is in the lines above.');
 
+const password = (process.env.REPORTS_PASSWORD || '').trim();
+if (password.length >= 10) {
+  const set = spawnSync('npx', ['wrangler', 'secret', 'put', 'REPORTS_PASSWORD'], { input: password, stdio: ['pipe', 'inherit', 'inherit'], env: { ...process.env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } });
+  if (set.status !== 0) stop('The server is installed, but the reports password could not be saved.');
+  console.log('::notice::REPORTS PAGE is on');
+} else console.log(password ? '::warning::REPORTS PASSWORD is too short: use at least 10 characters.' : '::notice::NO REPORTS PASSWORD, so the reports page keeps what it had.');
+
 const url = `https://ahwa-rooms.${name}.workers.dev`;
 for (let i = 0; i < 24; i++) { // a brand-new address can take a minute or two to start working
   const r = await fetch(`${url}/health`).catch(() => null);

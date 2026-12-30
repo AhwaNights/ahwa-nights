@@ -3,7 +3,7 @@
   "main": "worker.js",
   "compatibility_date": "2026-01-01",
   "workers_dev": true,
-  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "GATES", "class_name": "Gate" }, { "name": "LISTS", "class_name": "List" }] },
-  // The free plan only allows the SQLite kind. Only the list of public rooms is ever stored.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Gate"] }, { "tag": "v3", "new_sqlite_classes": ["List"] }]
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "GATES", "class_name": "Gate" }, { "name": "LISTS", "class_name": "List" }, { "name": "DESK", "class_name": "Desk" }] },
+  // The free plan only allows the SQLite kind. Only the list of public rooms and the reports are ever stored.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Gate"] }, { "tag": "v3", "new_sqlite_classes": ["List"] }, { "tag": "v4", "new_sqlite_classes": ["Desk"] }]
 }

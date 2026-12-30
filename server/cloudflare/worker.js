@@ -1,7 +1,11 @@
 // Room codes for Ahwa Nights, for Cloudflare. It speaks the same language as ../server.js, but every
 // room is its own small object, found by its code: /new opens a room and /room/CODE joins one.
-// Messages are passed on without being looked at. Only the list of public rooms is stored, while they are open.
+// Messages are passed on without being looked at. The list of public rooms is
+// stored while they are open, and reports about players for 90 days (see desk.js).
 import { DurableObject } from 'cloudflare:workers';
+import { Desk, reportsPage } from './desk.js';
+
+export { Desk };
 
 const LETTERS = 'BCDFGHJKLMNPQRSTVWXZ'; // no vowels or look-alikes, so codes never spell words
 const PLAYERS = 12;
@@ -61,10 +65,12 @@ export default {
       const rooms = await env.LISTS.get(env.LISTS.idFromName('public')).list(Number(new URL(request.url).searchParams.get('v')));
       return new Response(JSON.stringify({ rooms }), { headers });
     }
+    if (path === '/reports' || path.startsWith('/reports/')) return reportsPage(request, env, path, env.GATES.get(env.GATES.idFromName(addressOf(request))));
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('Ahwa Nights room server\n', { status: 404 });
     const gate = env.GATES.get(env.GATES.idFromName(addressOf(request)));
     const from = new Headers(request.headers);
     from.set('x-player-address', addressOf(request)); // so that someone removed from a public room can't come straight back
+    from.set('x-player-blocked', (await env.DESK.get(env.DESK.idFromName('desk')).isBlocked(addressOf(request))) ? '1' : '');
     request = new Request(request, { headers: from });
     if (path === '/new') {
       if (!(await gate.allows('host', 10))) return socket((ws) => refuse(ws, 'slow_down'));
@@ -85,15 +91,17 @@ export default {
 // Counts how often one player address knocked in the last minute, so nobody can guess codes or open
 // rooms without end. It only lives in memory, and forgets the address when things are quiet.
 export class Gate extends DurableObject {
-  knocks = { host: [], join: [], list: [] };
+  knocks = { host: [], join: [], list: [], admin: [], report: [] };
 
-  allows(what, limit) {
+  allows(what, limit, within = 60000) {
     const now = Date.now();
-    const recent = this.knocks[what] = this.knocks[what].filter((t) => now - t < 60000);
+    const recent = this.knocks[what] = this.knocks[what].filter((t) => now - t < within);
     if (recent.length >= limit) return false;
     recent.push(now);
     return true;
   }
+
+  isFull(what, limit) { return this.knocks[what].filter((t) => Date.now() - t < 60000).length >= limit; }
 }
 
 // The public rooms. Each room tells it about changes, and again every two minutes.
@@ -124,17 +132,20 @@ export class Room extends DurableObject {
   info = null;
   listed = false;
   banned = new Set();
+  known = new Map(); // player number -> address, also for a while after they leave
 
   async fetch(request) {
     const [, what, code] = new URL(request.url).pathname.split('/');
     if (what === 'new') {
       if (this.host) return new Response(null, { status: 409 });
-      return socket((ws) => this.welcomeHost(ws, code));
+      return socket((ws) => this.welcomeHost(ws, code, request.headers));
     }
-    return socket((ws) => this.welcomeGuest(ws, request.headers.get('x-player-address')));
+    return socket((ws) => this.welcomeGuest(ws, request.headers));
   }
 
-  welcomeHost(ws, code) {
+  welcomeHost(ws, code, headers) {
+    this.known = new Map([[1, headers.get('x-player-address')]]);
+    this.hostBlocked = !!headers.get('x-player-blocked');
     this.code = code;
     this.info = null;
     this.banned = new Set();
@@ -143,7 +154,7 @@ export class Room extends DurableObject {
       if (m.t !== 'host' || !Number.isInteger(m.v)) return false;
       this.version = m.v;
       this.open = true;
-      say(ws, { t: 'room', code });
+      say(ws, { t: 'room', code, reports: true });
       return true;
     });
     const born = Date.now();
@@ -175,9 +186,11 @@ export class Room extends DurableObject {
     }
   }
 
-  welcomeGuest(ws, address) {
+  welcomeGuest(ws, headers) {
+    const address = headers.get('x-player-address');
     if (!this.open) return refuse(ws, 'no_room');
     if (this.banned.has(address)) return refuse(ws, 'removed');
+    if (this.info?.public && headers.get('x-player-blocked')) return refuse(ws, 'blocked');
     const me = this.listen(ws, 0, (m) => {
       if (m.t !== 'join' || !Number.isInteger(m.v)) return false;
       let why = '';
@@ -187,7 +200,9 @@ export class Room extends DurableObject {
       if (why) { refuse(ws, why); return true; }
       do me.id = 2 + (crypto.getRandomValues(new Uint32Array(1))[0] % 0x7ffffff0); while (this.guests.has(me.id));
       this.guests.set(me.id, me);
-      say(ws, { t: 'joined', id: me.id });
+      say(ws, { t: 'joined', id: me.id, reports: true });
+      this.known.set(me.id, address);
+      if (this.known.size > 60) this.known.delete([...this.known.keys()][1]);
       say(this.host.ws, { t: 'peer', id: me.id });
       return true;
     });
@@ -220,13 +235,30 @@ export class Room extends DurableObject {
         if (guest) this.banned.add(guest.address);
       } else if (m.t === 'info' && me.id === 1) {
         this.info = cleanInfo(m);
+        if (this.info.public && this.hostBlocked) return this.drop(me, 'blocked');
         this.soon();
+      } else if (m.t === 'report') {
+        this.report(me, m);
       } else if (m.t !== 'pong') this.drop(me, 'lost');
     });
     const end = () => { clearTimeout(patience); this.drop(me, ''); };
     ws.addEventListener('close', end);
     ws.addEventListener('error', end);
     return me;
+  }
+
+  // The game says who (by player number) and why; the server adds the address, which can't be faked.
+  async report(me, m) {
+    const about = this.known.get(m.id);
+    let ok = false;
+    if (about !== undefined && m.id !== me.id) {
+      const by = this.known.get(me.id);
+      const gate = this.env.GATES.get(this.env.GATES.idFromName(by));
+      if (await gate.allows('report', 6, 3600000)) {
+        ok = await this.env.DESK.get(this.env.DESK.idFromName('desk')).add(m, { about, by, code: this.code, game: this.info?.game || '', public: !!this.info?.public });
+      }
+    }
+    say(me.ws, { t: 'reported', ok });
   }
 
   // Data messages: 4 bytes for the player it is for, 1 byte for the channel, then the content.

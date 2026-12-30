@@ -1,0 +1,42 @@
+'use strict';
+// node test_reports.js http://localhost:8787 <password> : checks reports and blocking on the Cloudflare server.
+const WebSocket = require('ws'); const [,, web, password] = process.argv; let fails = 0;
+const ok = (c, what) => { console.log(c ? 'ok  ' : 'FAIL', what); if (!c) fails++; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const open = async (path, first) => { const ws = new WebSocket(web.replace('http', 'ws') + path); ws.said = []; ws.on('message', (d, bin) => bin || ws.said.push(JSON.parse(d))); ws.on('error', () => {}); ws.on('close', () => { ws.gone = true; }); await new Promise((r) => { ws.on('open', r); ws.on('close', r); }); ws.send(JSON.stringify(first)); await wait(150); return ws; };
+const last = (ws) => ws.said[ws.said.length - 1];
+const desk = (body, pass = password) => fetch(web + '/reports/data', { method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + encodeURIComponent(pass) }, body: body && JSON.stringify(body) });
+(async () => {
+  const page = await fetch(web + '/reports'); const html = await page.text();
+  ok(page.status === 200 && !html.includes(password) && page.headers.get('content-security-policy').includes("default-src 'none'"), 'the page opens and gives nothing away');
+  ok((await desk(null, 'wrong')).status === 401 && (await fetch(web + '/reports/data')).status === 401, 'no password, no reports');
+  const h = await open('/new', { t: 'host', v: 5 }); const code = h.said[0].code; ok(h.said[0].reports === true, 'the server says it takes reports');
+  h.send(JSON.stringify({ t: 'info', public: true, name: 'Host', region: 1, game: 'mafia', players: 2, seats: 8, open: true })); await wait(100);
+  const a = await open('/room/' + code, { t: 'join', v: 5 }); const b = await open('/room/' + code, { t: 'join', v: 5 }); const B = b.said[0].id;
+  const send = async (ws, m) => { ws.send(JSON.stringify({ t: 'report', ...m })); await wait(250); return last(ws); };
+  const evil = '<img src=x onerror=alert(1)>';
+  ok((await send(a, { id: 999, reason: 'insults' })).ok === false, 'nobody by that number');
+  ok((await send(a, { id: B, reason: 'nonsense' })).ok === false, 'no made-up reasons');
+  ok((await send(a, { id: a.said[0].id, reason: 'other' })).ok === false, 'not yourself');
+  b.close(); await wait(200);
+  ok((await send(a, { id: B, reason: 'hate', name: evil, by: 'Ann', note: 'x'.repeat(999) + '\u0000', said: [evil, 5, 'bad words'] })).ok === true && !a.gone, 'reported, even after they left');
+  let d = await (await desk()).json(); const r = d.reports.find((x) => x.code === code);
+  ok(r && r.name === evil.slice(0, 16) && r.note.length === 300 && r.said.length === 2 && r.byName === 'Ann' && r.public === true && r.game === 'mafia', 'the report is complete and cut to size');
+  ok(!JSON.stringify(d).includes('127.0.0.1') && !JSON.stringify(d).includes('"::1"') && /^[0-9a-f]{16}$/.test(r.about), 'no internet addresses in it');
+  await send(a, { id: B, reason: 'hate', name: 'again' }); d = await (await desk()).json();
+  ok(d.reports.filter((x) => x.code === code).length === 1, 'the same report counts once');
+  ok((await desk({ do: 'block', about: 'x' })).status === 400 && (await desk({ do: 'dismiss', key: 'salt' })).status === 400, 'nonsense is refused');
+  ok((await desk({ do: 'block', about: r.about, days: 30 }, 'wrong')).status === 401, 'blocking needs the password');
+  d = await (await desk({ do: 'block', about: r.about, name: r.name, days: 30 })).json(); ok(d.blocks.length === 1, 'blocked');
+  // On one test computer everyone has the same address, so now everyone here is blocked.
+  const c = await open('/room/' + code, { t: 'join', v: 5 }); ok(last(c).why === 'blocked', 'a blocked player can\'t join a public lobby');
+  const h2 = await open('/new', { t: 'host', v: 5 }); const h2code = h2.said[0].code; const c2 = await open('/room/' + h2code, { t: 'join', v: 5 });
+  ok(c2.said[0].t === 'joined', 'but private lobbies with friends still work');
+  h2.send(JSON.stringify({ t: 'info', public: true, name: 'x', region: 1, game: 'mafia', players: 1, seats: 5, open: true })); await wait(200); ok(h2.gone && last(h2).why === 'blocked', 'and can\'t open a public one');
+  d = await (await desk({ do: 'unblock', about: r.about })).json(); ok(d.blocks.length === 0, 'unblocked');
+  const c3 = await open('/room/' + code, { t: 'join', v: 5 }); ok(c3.said[0].t === 'joined', 'and welcome again');
+  d = await (await desk({ do: 'dismiss', key: r.key })).json(); ok(!d.reports.some((x) => x.code === code), 'a report can be deleted');
+  let no = 0; for (let i = 0; i < 9; i++) no += (await send(a, { id: 1, reason: 'other', name: 'n' + i })).ok ? 0 : 1; ok(no > 0, 'only a few reports an hour');
+  let s = 0; for (let i = 0; i < 14; i++) s = (await desk(null, 'guess' + i)).status; ok(s === 429 && (await desk()).status === 429, 'guessing the password is stopped, even for the right guess');
+  console.log(fails ? `${fails} FAILED` : 'REPORTS ALL PASSED'); process.exit(fails ? 1 : 0);
+})();

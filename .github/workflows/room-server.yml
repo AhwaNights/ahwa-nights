@@ -1,6 +1,6 @@
 name: Room server
 # Installs server/cloudflare on Cloudflare. Needs one repository secret, CLOUDFLARE_API_TOKEN,
-# made from Cloudflare's "Edit Cloudflare Workers" template.
+# made from Cloudflare's "Edit Cloudflare Workers" template, and REPORTS_PASSWORD for the page with reports.
 on:
   push:
     branches: [main]
@@ -37,4 +37,5 @@ jobs:
         if: steps.key.outputs.there == 'yes'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REPORTS_PASSWORD: ${{ secrets.REPORTS_PASSWORD }}
         run: node install.mjs

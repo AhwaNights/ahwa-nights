@@ -183,6 +183,7 @@ wss.on('connection', (ws, req) => {
     }
     if (ws.room && ws.id === 1 && m.t === 'info') { ws.room.info = cleanInfo(m); return; }
     if (ws.room && m.t === 'pong') return;
+    if (ws.room && m.t === 'report') return say(ws, { t: 'reported', ok: false }); // only the Cloudflare server keeps reports
     ws.terminate();
   });
 });
