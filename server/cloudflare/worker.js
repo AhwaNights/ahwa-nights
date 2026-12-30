@@ -1,6 +1,6 @@
 // Room codes for Ahwa Nights, for Cloudflare. It speaks the same language as ../server.js, but every
 // room is its own small object, found by its code: /new opens a room and /room/CODE joins one.
-// Nothing is stored, and messages are passed on without being looked at.
+// Messages are passed on without being looked at. Only the list of public rooms is stored, while they are open.
 import { DurableObject } from 'cloudflare:workers';
 
 const LETTERS = 'BCDFGHJKLMNPQRSTVWXZ'; // no vowels or look-alikes, so codes never spell words
@@ -17,6 +17,20 @@ function newCode() {
     if (n < 240) code += LETTERS[n % 20];
   }
   return code;
+}
+
+// What a host may say about a public room. Everything is checked, because strangers will read it.
+function cleanInfo(m) {
+  const whole = (x, lo, hi) => (Number.isInteger(x) && x >= lo && x <= hi ? x : lo);
+  return {
+    public: m.public === true,
+    name: String(m.name || '').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim().slice(0, 16),
+    region: whole(m.region, 0, 20),
+    game: /^[a-z]{1,16}$/.test(m.game) ? m.game : '',
+    players: whole(m.players, 1, 12),
+    seats: whole(m.seats, 2, 12),
+    open: m.open === true,
+  };
 }
 
 const say = (ws, message) => { try { ws.send(JSON.stringify(message)); } catch { /* already gone */ } };
@@ -40,8 +54,18 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === '/health') return new Response('ok\n');
+    if (path === '/list') {
+      const gate = env.GATES.get(env.GATES.idFromName(addressOf(request)));
+      const headers = { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
+      if (!(await gate.allows('list', 60))) return new Response('{"error":"slow_down"}', { status: 429, headers });
+      const rooms = await env.LISTS.get(env.LISTS.idFromName('public')).list(Number(new URL(request.url).searchParams.get('v')));
+      return new Response(JSON.stringify({ rooms }), { headers });
+    }
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('Ahwa Nights room server\n', { status: 404 });
     const gate = env.GATES.get(env.GATES.idFromName(addressOf(request)));
+    const from = new Headers(request.headers);
+    from.set('x-player-address', addressOf(request)); // so that someone removed from a public room can't come straight back
+    request = new Request(request, { headers: from });
     if (path === '/new') {
       if (!(await gate.allows('host', 10))) return socket((ws) => refuse(ws, 'slow_down'));
       for (let i = 0; i < 5; i++) {
@@ -61,7 +85,7 @@ export default {
 // Counts how often one player address knocked in the last minute, so nobody can guess codes or open
 // rooms without end. It only lives in memory, and forgets the address when things are quiet.
 export class Gate extends DurableObject {
-  knocks = { host: [], join: [] };
+  knocks = { host: [], join: [], list: [] };
 
   allows(what, limit) {
     const now = Date.now();
@@ -72,11 +96,34 @@ export class Gate extends DurableObject {
   }
 }
 
+// The public rooms. Each room tells it about changes, and again every two minutes.
+export class List extends DurableObject {
+  async put(code, entry) { await this.ctx.storage.put(code, { ...entry, t: Date.now() }); }
+
+  async remove(code) { await this.ctx.storage.delete(code); }
+
+  async list(version) {
+    const out = [];
+    for (const [code, r] of await this.ctx.storage.list({ limit: 500 })) {
+      if (Date.now() - r.t > 300000) await this.ctx.storage.delete(code); // its room ended without a goodbye
+      else if (r.v === version && out.length < 200) {
+        const { t, v, ...entry } = r;
+        out.push({ code, ...entry });
+      }
+    }
+    return out;
+  }
+}
+
 export class Room extends DurableObject {
   host = null; // {ws, id, budget, since, heard}
   guests = new Map();
   version = 0;
   open = false;
+  code = '';
+  info = null;
+  listed = false;
+  banned = new Set();
 
   async fetch(request) {
     const [, what, code] = new URL(request.url).pathname.split('/');
@@ -84,10 +131,14 @@ export class Room extends DurableObject {
       if (this.host) return new Response(null, { status: 409 });
       return socket((ws) => this.welcomeHost(ws, code));
     }
-    return socket((ws) => this.welcomeGuest(ws));
+    return socket((ws) => this.welcomeGuest(ws, request.headers.get('x-player-address')));
   }
 
   welcomeHost(ws, code) {
+    this.code = code;
+    this.info = null;
+    this.banned = new Set();
+    let beats = 0;
     const me = this.host = this.listen(ws, 1, (m) => {
       if (m.t !== 'host' || !Number.isInteger(m.v)) return false;
       this.version = m.v;
@@ -98,6 +149,7 @@ export class Room extends DurableObject {
     const born = Date.now();
     this.beat = setInterval(() => {
       if (Date.now() - born > ROOM_HOURS * 3600000) return this.drop(me, 'expired');
+      if (++beats % 6 === 0) this.publish();
       for (const p of [me, ...this.guests.values()]) {
         if (Date.now() - p.heard > 75000) this.drop(p, 'lost');
         else say(p.ws, { t: 'ping' }); // the game answers, which also keeps the line open
@@ -105,8 +157,27 @@ export class Room extends DurableObject {
     }, 20000);
   }
 
-  welcomeGuest(ws) {
+  // Changes are gathered for a moment, so that a busy lobby doesn't write to the list all the time.
+  soon() {
+    if (this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; this.publish(); }, 1000);
+  }
+
+  publish() {
+    const list = this.env.LISTS.get(this.env.LISTS.idFromName('public'));
+    if (this.host && this.info?.public) {
+      const { public: _, ...entry } = this.info;
+      this.listed = true;
+      this.ctx.waitUntil(list.put(this.code, { ...entry, v: this.version }));
+    } else if (this.listed) {
+      this.listed = false;
+      this.ctx.waitUntil(list.remove(this.code));
+    }
+  }
+
+  welcomeGuest(ws, address) {
     if (!this.open) return refuse(ws, 'no_room');
+    if (this.banned.has(address)) return refuse(ws, 'removed');
     const me = this.listen(ws, 0, (m) => {
       if (m.t !== 'join' || !Number.isInteger(m.v)) return false;
       let why = '';
@@ -120,6 +191,7 @@ export class Room extends DurableObject {
       say(this.host.ws, { t: 'peer', id: me.id });
       return true;
     });
+    me.address = address;
   }
 
   listen(ws, id, hello) {
@@ -143,6 +215,12 @@ export class Room extends DurableObject {
       } else if (m.t === 'kick' && me.id === 1) {
         const guest = this.guests.get(m.id);
         if (guest) this.drop(guest, 'removed');
+      } else if (m.t === 'ban' && me.id === 1) { // can't come straight back
+        const guest = this.guests.get(m.id);
+        if (guest) this.banned.add(guest.address);
+      } else if (m.t === 'info' && me.id === 1) {
+        this.info = cleanInfo(m);
+        this.soon();
       } else if (m.t !== 'pong') this.drop(me, 'lost');
     });
     const end = () => { clearTimeout(patience); this.drop(me, ''); };
@@ -176,6 +254,7 @@ export class Room extends DurableObject {
       clearInterval(this.beat);
       this.host = null;
       this.open = false;
+      this.publish();
       for (const guest of [...this.guests.values()]) this.drop(guest, 'host_left');
     } else if (this.guests.get(me.id) === me) {
       this.guests.delete(me.id);

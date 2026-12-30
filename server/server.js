@@ -27,6 +27,20 @@ const DROPPABLE = 0x80; // set on the channel byte of messages that may be skipp
 const rooms = new Map(); // code -> {code, version, host, guests: Map(id -> socket), born}
 const addresses = new Map(); // internet address -> {open, wrong: [times]}
 
+// What a host may say about a public room. Everything is checked, because strangers will read it.
+function cleanInfo(m) {
+  const whole = (x, lo, hi) => (Number.isInteger(x) && x >= lo && x <= hi ? x : lo);
+  return {
+    public: m.public === true,
+    name: String(m.name || '').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim().slice(0, 16),
+    region: whole(m.region, 0, 20),
+    game: /^[a-z]{1,16}$/.test(m.game) ? m.game : '',
+    players: whole(m.players, 1, 12),
+    seats: whole(m.seats, 2, 12),
+    open: m.open === true,
+  };
+}
+
 const say = (ws, message) => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); };
 const refuse = (ws, why) => { say(ws, { t: 'error', why }); ws.close(4000, why); };
 
@@ -57,7 +71,7 @@ function closeRoom(room, why) {
 
 function host(ws, m) {
   if (rooms.size >= LIMITS.rooms) return refuse(ws, 'busy');
-  const room = { code: newCode(), version: m.v, host: ws, guests: new Map(), born: Date.now() };
+  const room = { code: newCode(), version: m.v, host: ws, guests: new Map(), born: Date.now(), info: null, banned: new Set() };
   rooms.set(room.code, room);
   ws.room = room;
   ws.id = 1;
@@ -74,6 +88,7 @@ function join(ws, m) {
     from.wrong.push(now);
     return refuse(ws, 'no_room');
   }
+  if (room.banned.has(ws.address)) return refuse(ws, 'removed');
   if (room.version !== m.v) return refuse(ws, 'version');
   if (room.guests.size >= LIMITS.players - 1) return refuse(ws, 'full');
   let id;
@@ -116,6 +131,12 @@ function leave(ws) {
 }
 
 const web = http.createServer((req, res) => {
+  if (req.url.startsWith('/list')) {
+    const v = Number(new URL(req.url, 'http://x').searchParams.get('v'));
+    const open = [...rooms.values()].filter((r) => r.info && r.info.public && r.version === v).slice(0, 200);
+    res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ rooms: open.map((r) => { const { public: _, ...entry } = r.info; return { code: r.code, ...entry }; }) }));
+  }
   const ok = req.url === '/health';
   res.writeHead(ok ? 200 : 404, { 'content-type': 'text/plain' });
   res.end(ok ? `ok ${rooms.size} rooms\n` : 'Ahwa Nights room server\n');
@@ -125,6 +146,7 @@ const wss = new WebSocketServer({ server: web, maxPayload: LIMITS.message, perMe
 wss.on('connection', (ws, req) => {
   const address = addressOf(req);
   if (!addresses.has(address)) addresses.set(address, { open: 0, wrong: [] });
+  ws.address = address;
   ws.from = addresses.get(address);
   ws.from.open++;
   ws.alive = true;
@@ -154,6 +176,13 @@ wss.on('connection', (ws, req) => {
       if (guest) refuse(guest, 'removed');
       return;
     }
+    if (ws.room && ws.id === 1 && m.t === 'ban') { // can't come straight back
+      const guest = ws.room.guests.get(m.id);
+      if (guest) ws.room.banned.add(guest.address);
+      return;
+    }
+    if (ws.room && ws.id === 1 && m.t === 'info') { ws.room.info = cleanInfo(m); return; }
+    if (ws.room && m.t === 'pong') return;
     ws.terminate();
   });
 });
