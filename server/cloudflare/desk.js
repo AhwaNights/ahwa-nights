@@ -20,6 +20,15 @@ export class Desk extends DurableObject {
     return hex(await crypto.subtle.sign('HMAC', this.key, new TextEncoder().encode(address))).slice(0, 16);
   }
 
+  // Wakes up by itself once a day while anything is kept, so old reports go even if nobody opens the page.
+  async alarm() {
+    await this.everything(); // cleans, and plans the next time if something is left
+  }
+
+  async wakeLater() {
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + DAY);
+  }
+
   async isBlocked(address) {
     const b = await this.ctx.storage.get(`block:${await this.scrambled(address)}`);
     return !!b && b.until > Date.now();
@@ -38,6 +47,7 @@ export class Desk extends DurableObject {
       name: tidy(m.name, 16) || '?', byName: tidy(m.by, 16) || '?', note: tidy(m.note, 300),
       said: (Array.isArray(m.said) ? m.said : []).slice(-6).map((s) => tidy(s, 160)).filter(Boolean),
     });
+    await this.wakeLater();
     return true;
   }
 
@@ -57,7 +67,9 @@ export class Desk extends DurableObject {
       if (b.until < Date.now()) await this.ctx.storage.delete(key);
       else blocks.push({ about: key.slice(6), ...b });
     }
-    return { reports: await this.reports(), blocks };
+    const reports = await this.reports();
+    if (reports.length || blocks.length) await this.wakeLater();
+    return { reports, blocks };
   }
 
   async act(a) {
@@ -66,6 +78,7 @@ export class Desk extends DurableObject {
     else if (a.do === 'unblock' && about) await this.ctx.storage.delete(`block:${about}`);
     else if (a.do === 'dismiss' && /^report:[0-9]+-[0-9a-f]{8}$/.test(a.key)) await this.ctx.storage.delete(a.key);
     else return false;
+    if (a.do === 'block') await this.wakeLater();
     return true;
   }
 }
