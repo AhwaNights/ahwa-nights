@@ -4,6 +4,7 @@
 // stored while they are open, and reports about players for 90 days (see desk.js).
 import { DurableObject } from 'cloudflare:workers';
 import { Desk, reportsPage } from './desk.js';
+import { PRIVACY } from './privacy.js';
 
 export { Desk };
 
@@ -58,6 +59,10 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === '/health') return new Response('ok\n');
+    if (path === '/privacy') {
+      return new Response(PRIVACY, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-frame-options': 'DENY',
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" } });
+    }
     if (path === '/list') {
       const gate = env.GATES.get(env.GATES.idFromName(addressOf(request)));
       const headers = { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
